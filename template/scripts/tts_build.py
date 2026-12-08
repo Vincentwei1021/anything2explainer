@@ -24,22 +24,10 @@ TTS 引擎（`TTS_ENGINE`，默认 `auto` = 按解说词语言选；**跑之前�
               一个 .onnx 语音，路径经 PIPER_MODEL 传入；无词边界，同 kokoro 逐块合成。装得最快，音色一般。
   kokoro_onnx Linux/ARM 本地配音，音色自然。onnxruntime 版 kokoro，无 torch/spacy（比 `kokoro` 引擎好装）。
               `pip install kokoro-onnx` + 模型 KOKORO_ONNX_MODEL / 声音库 KOKORO_ONNX_VOICES；KOKORO_ONNX_VOICE 默认 am_michael。
-  volc        火山引擎「豆包语音合成大模型 2.0」（Seed-TTS 2.0）云端合成，**有字级时间戳** → 与 edge 同走「整句合成 + 词边界定位字幕块」。
-              接口 POST https://openspeech.bytedance.com/api/v3/tts/unidirectional（HTTP chunked，一行一个 JSON，音频 base64 pcm）。
-              鉴权：新版控制台的 API Key（UUID 形）→ 请求头 X-Api-Key + X-Api-Resource-Id=seed-tts-2.0；key 从环境变量 VOLC_API_KEY 或
-              项目根 .env.volc（一行 `VOLC_API_KEY=…`，已 .gitignore）读取，启动时自动读入。旧版控制台的 App ID + Access Token 也认：
-              VOLC_APP_ID + VOLC_ACCESS_TOKEN（→ X-Api-App-Id / X-Api-Access-Key）。方舟（Ark）平台的 key（ark- 前缀）不能用于此接口。
-              VOLC_SPEAKER=zh_male_yuanboxiaoshu_uranus_bigtts（渊博小叔 2.0；2.0 音色都带 _uranus_）VOLC_RATE=0（语速整数 -50..100，100=2 倍速）
-              VOLC_SR=48000（pcm 采样率，可选 8000/16000/22050/24000/32000/44100/48000）VOLC_TRIES=4（每句重试次数）
-              VOLC_RESOURCE_ID=seed-tts-2.0（1.0 音色 *_moon_/_mars_bigtts 要配 seed-tts-1.0，配错报 55000000 "resource ID is mismatched"）。
-              时间戳：audio_params.enable_subtitle=true → 响应行 sentence.words[{word,startTime,endTime}]（按原文打轴、字级、标点粘在前字上）；
-              enable_timestamp 只对 1.0 音色生效，2.0 返回空 words。字幕识别偶发不返回（官方：接口不报错）→ 打 ⚠，该句块起点退化为按字数插值。
-              同一句每次合成时长会差 5–10%（模型非确定）：改词只重合成改动的句（缓存命中其余），别清缓存整片重跑。音色需在控制台已授权。
   读音覆写表 PRONOUNCE（见下）只作用于 `kokoro` 引擎（misaki 的 [词](/音标/) 语法）；piper / kokoro_onnx 不认这个语法，
   缩写读错时改写解说词或换引擎。
   用户有别的 TTS 偏好时不走本脚本：让他给成品配音 wav，按逐句/逐块时间轴手填 timeline.ts 与 subs.ts。
-其它环境变量：GAP/CHAPTER_GAP/LEAD/TAIL（帧）、EDGE_TRIES（edge 每句最多试几次，端点会间歇性返回空音频）、TRIM_THR（首尾静音剪切阈值，默认 0.004；volc 建议 0.02）。
-停顿策略：段内句间只有 GAP（默认 10 帧，一口气），段末（narration.txt 里的空行 / 章界）自动再加 PARA_GAP（默认 20 帧）→ 停顿只落在换镜头处；个别段末还不够停就再加 `## gap N`。
+其它环境变量：GAP/CHAPTER_GAP/LEAD/TAIL（帧）、EDGE_TRIES（edge 每句最多试几次，端点会间歇性返回空音频）。
 """
 import asyncio, hashlib, json, os, re, subprocess, sys
 import numpy as np
@@ -67,39 +55,6 @@ KOKORO_ONNX_MODEL = os.environ.get('KOKORO_ONNX_MODEL', '')     # 例：kokoro-v
 KOKORO_ONNX_VOICES = os.environ.get('KOKORO_ONNX_VOICES', '')  # 例：voices-v1.0.bin
 KOKORO_ONNX_VOICE = os.environ.get('KOKORO_ONNX_VOICE', 'am_michael')
 KOKORO_ONNX_LANG = os.environ.get('KOKORO_ONNX_LANG', 'en-us')
-
-
-def _load_env_file(path):
-    """极简 .env 解析（一行一个 KEY=VALUE，# 注释，值可带引号，允许 `export ` 前缀）；已存在的环境变量优先、不覆盖。不引第三方库。"""
-    if not os.path.exists(path):
-        return
-    for raw in open(path, encoding='utf-8'):
-        line = raw.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        k, v = line.split('=', 1)
-        k = k.strip()
-        if k.startswith('export '):
-            k = k[7:].strip()
-        v = v.strip().strip('"').strip("'")
-        if k and k not in os.environ:
-            os.environ[k] = v
-
-
-# volc（TTS_ENGINE=volc）：火山引擎豆包语音合成 2.0。凭据只从环境变量 / 项目根 .env.volc 读，任何地方都不打印
-_load_env_file(f'{ROOT}/.env.volc')
-VOLC_API_KEY = os.environ.get('VOLC_API_KEY', '')               # 新版控制台 API Key（UUID 形）→ X-Api-Key
-VOLC_APP_ID = os.environ.get('VOLC_APP_ID', '')                 # 旧版控制台鉴权（备选）：App ID + Access Token
-VOLC_ACCESS_TOKEN = os.environ.get('VOLC_ACCESS_TOKEN', '')
-VOLC_SPEAKER = os.environ.get('VOLC_SPEAKER', 'zh_male_yuanboxiaoshu_uranus_bigtts')  # 渊博小叔 2.0
-VOLC_RESOURCE_ID = os.environ.get('VOLC_RESOURCE_ID', 'seed-tts-2.0')
-try:
-    VOLC_RATE = int(os.environ.get('VOLC_RATE', 0))             # 语速：-50（0.5 倍）… 0（原速）… 100（2 倍）
-    VOLC_SR = int(os.environ.get('VOLC_SR', 48000))
-    VOLC_TRIES = int(os.environ.get('VOLC_TRIES', 4))
-except ValueError:
-    raise SystemExit('VOLC_RATE / VOLC_SR / VOLC_TRIES 要是整数（VOLC_RATE 取 -50..100，不是 edge 那种 "+8%"）')
-VOLC_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional'
 CHUNK_PAD = float(os.environ.get('CHUNK_PAD', 0.06))  # 无词边界引擎：块间静音秒
 
 
@@ -131,8 +86,8 @@ TAIL = int(os.environ.get('TAIL', 90))        # 片尾静音帧
 SHORT_TAIL = 45                               # 段末句的末块短于此帧数就要补停留（22 帧入场 + 8 帧离场后停不满 30 帧）；段内句不判
 CACHE = f'{ROOT}/audio/cache'
 os.makedirs(CACHE, exist_ok=True)
-if ENGINE not in ('auto', 'edge', 'kokoro', 'piper', 'kokoro_onnx', 'volc'):
-    raise SystemExit(f'未知 TTS_ENGINE={ENGINE}（可选 auto / edge / kokoro / piper / kokoro_onnx / volc）')
+if ENGINE not in ('auto', 'edge', 'kokoro', 'piper', 'kokoro_onnx'):
+    raise SystemExit(f'未知 TTS_ENGINE={ENGINE}（可选 auto / edge / kokoro / piper / kokoro_onnx）')
 
 
 def parse(path):
@@ -181,8 +136,6 @@ def parse(path):
 def cache_path(text, ext):
     # 本地模型引擎用文件指纹而不是文件名：不同目录下的同名 model.onnx、原地换掉的模型都要各自缓存
     sig = f'{ENGINE}|{VOICE}|{RATE}|{KOKORO_VOICE}|{KOKORO_ONNX_VOICE}|{KOKORO_ONNX_LANG}|{KOKORO_ONNX_FP}|{PIPER_FP}|{KOKORO_LANG}|{KOKORO_SPEED}|{text}'
-    if ENGINE == 'volc':   # 只在 volc 下追加，不动其它引擎已有的缓存键
-        sig += f'|{VOLC_SPEAKER}|{VOLC_RATE}|{VOLC_SR}|{VOLC_RESOURCE_ID}'
     return f'{CACHE}/{hashlib.sha1(sig.encode()).hexdigest()[:16]}{ext}'
 
 
@@ -266,96 +219,6 @@ async def synth_edge(text):
     open(mp3, 'wb').write(audio)
     json.dump(words, open(js, 'w'), ensure_ascii=False)
     return mp3, words
-
-
-def _volc_headers():
-    """新版控制台 API Key → X-Api-Key；没配就退到旧版 App ID + Access Token；两套都没有则报错（不回显任何凭据）。"""
-    import uuid
-    h = {'X-Api-Resource-Id': VOLC_RESOURCE_ID, 'X-Api-Request-Id': str(uuid.uuid4()), 'Content-Type': 'application/json'}
-    if VOLC_API_KEY:
-        h['X-Api-Key'] = VOLC_API_KEY
-    elif VOLC_APP_ID and VOLC_ACCESS_TOKEN:
-        h['X-Api-App-Id'] = VOLC_APP_ID; h['X-Api-Access-Key'] = VOLC_ACCESS_TOKEN
-    else:
-        raise SystemExit('TTS_ENGINE=volc 需要 VOLC_API_KEY（火山引擎豆包语音新版控制台「API Key 管理」里的 key，'
-                         '写进项目根 .env.volc 一行 VOLC_API_KEY=… 或导出环境变量），或旧版控制台的 VOLC_APP_ID + VOLC_ACCESS_TOKEN')
-    return h
-
-
-# 不值得重试的错误 → 直接退出并给出下一步（官方错误码表见文档 6561/1598757 §4；55000000 是「服务端通用错误」，
-# 只有消息含 mismatch 的那种（音色与 resource id 不配）才判致命，其余 55000000 照常重试）
-VOLC_FATAL = {45000000: 'API Key 无效或该 speaker 未授权：到控制台「豆包语音 → 音色」给这个音色开通 / 确认 key 属于语音服务而非方舟',
-              40402003: '这句文本超过接口长度上限，拆短一点',
-              'mismatch': 'speaker 与 X-Api-Resource-Id 不匹配：2.0 音色（*_uranus_bigtts）配 seed-tts-2.0，'
-                          '1.0 音色（*_moon_/_mars_bigtts）要 VOLC_RESOURCE_ID=seed-tts-1.0'}
-
-
-def synth_volc(text):
-    """火山引擎豆包语音合成 2.0：整句合成 + 字级时间戳（会把 text 发送到火山云端）。返回 (wav 路径, words)，形态同 synth_edge。
-    响应是 HTTP chunked、一行一个 JSON：data 为 base64 的 pcm 片段（16bit 小端单声道 VOLC_SR）；带 sentence.words 的行是字幕
-    （enable_subtitle，按原文打轴，标点粘在前一个字上，chunk_starts 会剥掉；多子句时 startTime 是相对整句的绝对秒）；code 20000000 收尾。
-    字幕识别偶发不返回而接口不报错 → words 为空，多块句子的块起点退化成按字数插值，这里打 ⚠ 提醒。
-    网络错误 / 空音频 / 非致命错误码重试 VOLC_TRIES 次；鉴权、音色不匹配、文本超长直接退出。错误信息里不带任何凭据。"""
-    import base64, time, urllib.request, urllib.error
-    au = cache_path(text, '.wav'); js = cache_path(text, '.json')
-    if os.path.exists(au) and os.path.exists(js):
-        return au, json.load(open(js))
-    body = json.dumps({'user': {'uid': 'tts_build'},
-                       'req_params': {'text': text, 'speaker': VOLC_SPEAKER,
-                                      'audio_params': {'format': 'pcm', 'sample_rate': VOLC_SR, 'speech_rate': VOLC_RATE,
-                                                       'enable_subtitle': True}}}, ensure_ascii=False).encode('utf-8')
-
-    def check(o):
-        code = o.get('code', (o.get('header') or {}).get('code', 0))
-        if code in (0, 20000000):
-            return
-        msg = o.get('message') or (o.get('header') or {}).get('message') or ''
-        if code in VOLC_FATAL or 'mismatch' in msg or 'permission denied' in msg:
-            hint = VOLC_FATAL.get(code) or VOLC_FATAL['mismatch' if 'mismatch' in msg else 45000000]
-            raise SystemExit(f'volc 错误 {code}: {msg}\n  → {hint}\n  speaker={VOLC_SPEAKER} resource_id={VOLC_RESOURCE_ID}')
-        raise RuntimeError(f'code {code}: {msg}')
-
-    for attempt in range(1, VOLC_TRIES + 1):
-        pcm = bytearray(); words = []
-        try:
-            req = urllib.request.Request(VOLC_URL, data=body, headers=_volc_headers(), method='POST')
-            try:
-                with urllib.request.urlopen(req, timeout=120) as r:
-                    raw = r.read().decode('utf-8', 'replace')
-            except urllib.error.HTTPError as e:
-                detail = e.read().decode('utf-8', 'replace')[:300]
-                try:
-                    check(json.loads(detail))
-                except (ValueError, TypeError):
-                    pass
-                raise RuntimeError(f'HTTP {e.code} {detail}')
-            for ln in raw.splitlines():
-                ln = ln.strip()
-                if not ln:
-                    continue
-                o = json.loads(ln)
-                check(o)
-                if o.get('data'):
-                    pcm += base64.b64decode(o['data'])
-                for w in (o.get('sentence') or {}).get('words') or []:
-                    words.append({'t': w['startTime'], 'd': w['endTime'] - w['startTime'], 'text': w['word']})
-            if pcm:
-                break
-            why = '端点返回空音频'
-        except SystemExit:
-            raise
-        except Exception as e:
-            why = f'{type(e).__name__}: {e}'
-        if attempt == VOLC_TRIES:
-            raise SystemExit(f'volc 试了 {VOLC_TRIES} 次仍拿不到音频（{why}）：{text[:30]}…')
-        print(f'  ⚠ volc 第 {attempt} 次失败（{why}），{1.5 * attempt:.1f}s 后重试：{text[:16]}…')
-        time.sleep(1.5 * attempt)
-    if not words:
-        print(f'  ⚠ volc 这句没返回字级时间戳（字幕识别偶发不返回）：{text[:16]}… → 字幕块起点按字数插值')
-    x = np.frombuffer(bytes(pcm[: len(pcm) // 2 * 2]), dtype='<i2').astype(np.float32) / 32768.0
-    write_wav(au, x, VOLC_SR)
-    json.dump(words, open(js, 'w'), ensure_ascii=False)
-    return au, words
 
 
 _kokoro = None
@@ -457,11 +320,7 @@ def decode(mp3):
     return np.frombuffer(out, dtype=np.float32).copy()
 
 
-TRIM_THR = float(os.environ.get('TRIM_THR', 0.004))  # 首尾静音判定阈值（峰值）；volc 音频首尾各有 ≈0.17–0.3 s 峰值 0.005–0.02 的低噪底，用 0.02 才剪得掉（第六片用户反馈句间停顿过长）
-
-
-def trim_edges(x, thr=None):
-    thr = TRIM_THR if thr is None else thr
+def trim_edges(x, thr=0.004):
     idx = np.where(np.abs(x) > thr)[0]
     if len(idx) == 0:
         return x, 0.0
@@ -509,11 +368,11 @@ def chunk_starts(tts_text, chunks, words, lead_cut, dur, sep=''):
 
 async def synth_sentence(chunks, sep=''):
     """一句 → (音频 float32 单声道, 每个字幕块在句内的起始秒, 句长秒)。sep 是块之间的连接符（英文 ' '，中文 ''）。
-    edge / volc：整句合成一次，块起点按词边界（volc 是字级字幕时间戳）对齐（最准）。
-    kokoro / piper / kokoro_onnx：无词边界 → 逐字幕块分别合成再拼接，块起点因此是精确的，代价是块界断句略生硬。"""
+    edge：整句合成一次，块起点按词边界对齐（最准）。
+    kokoro：无词边界 → 逐字幕块分别合成再拼接，块起点因此是精确的，代价是块界断句略生硬。"""
     text = sep.join(chunks)
-    if ENGINE in ('edge', 'volc'):
-        au, words = (await synth_edge(text)) if ENGINE == 'edge' else synth_volc(text)
+    if ENGINE == 'edge':
+        au, words = await synth_edge(text)
         x, lead_cut = trim_edges(decode(au))
         dur = len(x) / SR
         return x, chunk_starts(text, chunks, words, lead_cut, dur, sep), dur
@@ -600,8 +459,8 @@ async def main(narr):
             print(f"    f{sb['from']} (≈{w:.0f}px{'，会折两行' if w > SUB_MAX_W * 1.3 else ''}) {sb['text']}")
     # 输出
     tl = {'fps': FPS, 'total_frames': total, 'engine': ENGINE,
-          'voice': {'edge': VOICE, 'piper': PIPER_VOICE_NAME, 'kokoro_onnx': KOKORO_ONNX_VOICE, 'volc': VOLC_SPEAKER}.get(ENGINE, KOKORO_VOICE),
-          'rate': {'edge': RATE, 'volc': VOLC_RATE}.get(ENGINE, KOKORO_SPEED),
+          'voice': {'edge': VOICE, 'piper': PIPER_VOICE_NAME, 'kokoro_onnx': KOKORO_ONNX_VOICE}.get(ENGINE, KOKORO_VOICE),
+          'rate': RATE if ENGINE == 'edge' else KOKORO_SPEED,
           'gap': GAP, 'para_gap': PARA_GAP, 'chapter_gap': CHAPTER_GAP, 'lead': LEAD, 'tail': TAIL,
           'lang': lang, 'chapters': chapters, 'sentences': sentences, 'chars': total_chars, 'words': total_words,
           'speech_sec': round(speech_sec, 2)}

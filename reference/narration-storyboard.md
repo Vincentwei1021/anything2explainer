@@ -40,7 +40,6 @@
 - 引擎（`TTS_ENGINE`，默认 `auto` 按解说词语言选）：
   - `edge` **中文默认**。edge-tts，`VOICE=zh-CN-YunxiNeural RATE=+0%`（男声；**默认原速不加速**，觉得慢再自己传 `RATE=+8%`，会从 ≈5.5 抬到 ≈6 字/秒）；可选 YunjianNeural（激昂）/ YunyangNeural（播报）/ XiaoxiaoNeural（女声）。有词级边界，字幕节拍最准。
   - `kokoro` **英文默认**。kokoro-82m 本地推理：`KOKORO_VOICE=am_liam KOKORO_LANG=a KOKORO_SPEED=1.0`——Liam，男声，与中文云希同定位。需 `pip install kokoro soundfile` + espeak-ng（macOS `brew install espeak-ng` / Linux `apt install espeak-ng`）。
-  - `volc` 火山引擎豆包语音合成 2.0（第六片用户指定）：`TTS_ENGINE=volc VOLC_RATE=<-50..100> python3 scripts/tts_build.py`，key 放项目根 `.env.volc`（`VOLC_API_KEY=`，新版控制台 API Key），默认音色渊博小叔 2.0 `zh_male_yuanboxiaoshu_uranus_bigtts`，字级时间戳走 edge 同款路径。**语速远慢于云希**（rate 0 ≈4.3 汉字/s、15 ≈4.9、25 ≈5.6），字数预算先实测；首尾低噪底用 `TRIM_THR=0.02` 剪掉；同镜头内句间停顿想短就 `GAP=9` + 镜头末句 `## gap 11+`。
   - kokoro 没有词边界 → 改为逐字幕块分别合成再拼接：块起始帧因此仍是精确的，但块界断句略生硬（`CHUNK_PAD` 调块间静音）。
   - `kokoro_onnx` / `piper`：Linux/ARM（树莓派）上 `kokoro` 装不动时的本地替代，都走逐块合成路径。`kokoro_onnx` 音色自然（`pip install kokoro-onnx` + `KOKORO_ONNX_MODEL` / `KOKORO_ONNX_VOICES`，`KOKORO_ONNX_VOICE` 默认 am_michael）；`piper` 最快但偏机械（`pip install piper-tts` + `PIPER_MODEL`）。两者都不认 `PRONOUNCE` 读音覆写。安装细节见 README「Linux / Raspberry Pi」。
   - 用户有偏好的 TTS（含真人配音 / 声音克隆）：不跑这个脚本，把成品放 `public/assets/<slug>/audio.wav`，自己按逐句/逐块时间轴填 `src/common/timeline.ts` 与 `subs.ts`（格式见文件头），接口一致。
