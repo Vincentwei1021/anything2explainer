@@ -42,5 +42,5 @@ export const VIDEO = {
    *  例：{steps: ['第一步', '第二步', '第三步'], switchS: ['S12', 'S14', 'S16'], fromS: 'S12', toS: 'S18'} */
   rails: [] as RailSpec[],
   /** 片头帧数（tts_build 的 LEAD+CHAPTER_GAP 决定，通常 85）与片尾压黑 */
-  endingFade: 30,
+  endingFade: 20, // 片尾压黑帧数（自末句结束帧起，见 overlay/Overlay.tsx ENDING_RANGE）
 };

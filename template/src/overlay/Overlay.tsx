@@ -97,8 +97,10 @@ export const HUD: HudEntry[] = (SENTENCES.length ? VIDEO.hud : []).map((h) => {
   const to = b.to + (h.toOffset ?? (isChapterLast ? 2 : 0));
   return {from, to, text: h.text, tech: h.tech, w: h.w};
 });
-// 同章相邻条目之间不留空档（G1 提示 742–751 无胶囊）：上一条延到下一条 from−1；跨章节卡（间隔 ≥30 帧）保持空档，由章节卡接管
-for (let i = 0; i < HUD.length - 1; i++) if (HUD[i + 1].from - HUD[i].to < 30) HUD[i].to = HUD[i + 1].from - 1;
+// 同章相邻条目之间不留空档（G1 提示 742–751 无胶囊）：上一条延到下一条 from−1；跨章（章节卡接管）才留空档。
+// 第六片教训：句后加 `## gap` 后同章相邻句间隔可达 36 帧，原「间隔 <30 帧」判定会让胶囊在句间消失 → 改为按章号判定。
+const HUD_CH: number[] = (SENTENCES.length ? VIDEO.hud : []).map((h) => S(h.fromS).chapter);
+for (let i = 0; i < HUD.length - 1; i++) if (HUD_CH[i + 1] === HUD_CH[i]) HUD[i].to = HUD[i + 1].from - 1;
 export const HUD_RANGE: [number, number] = HUD.length ? [HUD[0].from, HUD[HUD.length - 1].to] : [0, 0];
 const hudW = (h: HudEntry) => h.w ?? Math.max(216, Math.round(h.text.replace(/[^一-龥]/g, '').length * 34 + h.text.replace(/[一-龥\s]/g, '').length * 20 + (h.text.match(/\s/g)?.length ?? 0) * 10 + 60));
 export const Hud: React.FC = () => {
@@ -107,13 +109,13 @@ export const Hud: React.FC = () => {
   if (idx < 0) return null;
   const e = HUD[idx];
   // QC v1 C3：进章节卡前 HUD 一帧消失 → 末 8 帧淡出（只对跨章节卡的条目生效：下一条 from 与本条 to 间隔 ≥30）
-  const nextGap = idx < HUD.length - 1 ? HUD[idx + 1].from - e.to : 999;
-  const fadeTail = nextGap >= 30 ? 1 - clampFrames(N - (e.to - 8), 8) : 1;
+  const nextSame = idx < HUD.length - 1 && HUD_CH[idx + 1] === HUD_CH[idx];
+  const fadeTail = nextSame ? 1 : 1 - clampFrames(N - (e.to - 8), 8);
   const w = hudW(e);
   // 终检 v2：同章换词时旧词单帧硬切 + 胶囊从 25% 重新淡入有 1 帧空白 → 胶囊常驻、宽度 10 帧过渡，旧词 6 帧淡出、新词 SoftIn
   const prev = idx > 0 ? HUD[idx - 1] : undefined;
   const n = N - e.from;
-  const sameChapter = !!prev && e.from - prev.to < 30;
+  const sameChapter = !!prev && HUD_CH[idx - 1] === HUD_CH[idx];
   if (sameChapter && prev && n < 10) {
     const t = easeInOutPow(2.5)(clampFrames(n, 10));
     const wNow = hudW(prev) + (w - hudW(prev)) * t;
@@ -123,6 +125,7 @@ export const Hud: React.FC = () => {
       <div style={{position: 'absolute', inset: 0, opacity: fadeTail}}>
         <Pill x={640 - wNow / 2} y={28} w={wNow} h={51} fill={PURPLE} sw={2} style={{filter: PILL_SHADOW}} />
         {oldOp > 0.01 ? <CText cx={640} cy={53.5} size={33} weight={700} letterSpacing={1} opacity={oldOp}>{prev.text}</CText> : null}
+        {prev.tech && oldOp > 0.01 ? <TechSub cx={640} cy={92} text={prev.tech} opacity={oldOp} /> : null /* 第六片教训：旧副标随旧词一起 4 帧淡出，不再首帧消失 */}
         <div style={{position: 'absolute', inset: 0, opacity: newOp, transform: `translateY(${((1 - newOp) * 4).toFixed(2)}px)`}}>
           <CText cx={640} cy={53.5} size={33} weight={700} letterSpacing={1}>{e.text}</CText>
           {e.tech ? <TechSub cx={640} cy={92} text={e.tech} /> : null}
@@ -136,7 +139,12 @@ export const Hud: React.FC = () => {
 
 // ---------- 流程轨（只在 config.rails 标了轨的章出现）----------
 export type RailSpec = {steps: string[]; switches: number[]; from: number; to: number};
-export const RAILS: RailSpec[] = (SENTENCES.length ? VIDEO.rails : []).map((r) => ({steps: r.steps, switches: r.switchS.map((id) => S(id).from), from: S(r.fromS).from - 8, to: S(r.toS).to + 2}));
+const railTo = (toS: string) => { // 轨与末镜头同帧离场：下一句 from−9；没有下一句就 to+2
+  const i = SENTENCES.findIndex((x) => x.id === toS);
+  const nx = i >= 0 ? SENTENCES[i + 1] : undefined;
+  return nx ? nx.from - 9 : S(toS).to + 2;
+};
+export const RAILS: RailSpec[] = (SENTENCES.length ? VIDEO.rails : []).map((r) => ({steps: r.steps, switches: r.switchS.map((id) => S(id).from), from: S(r.fromS).from - 8, to: railTo(r.toS)}));
 const RAIL_CX = [240, 440, 640, 840, 1040];
 const RAIL_W = 150, RAIL_H = 44, RAIL_Y = 118;
 export const Rail: React.FC<{spec: RailSpec}> = ({spec}) => {
@@ -148,17 +156,18 @@ export const Rail: React.FC<{spec: RailSpec}> = ({spec}) => {
     <div style={{position: 'absolute', inset: 0, opacity: railOut}}>
       {spec.steps.map((t, i) => {
         const state = i === active ? 'active' : i < active ? 'done' : 'todo';
+        const cx = RAIL_CX[i] + (RAIL_CX.length - spec.steps.length) * 100; // 步数 <5 时整体居中（4 步 → 340/540/740/940）
         const pulse = i === active ? emphasisPulse(N - spec.switches[i], {peak: 1.1, up: 10, hold: 3, down: 10}) : 1;
         const fill = state === 'active' ? PURPLE : state === 'done' ? '#2A2A2A' : '#000';
         const stroke = state === 'active' ? WHITE : state === 'done' ? GREY_MID : GREY;
         const color = state === 'todo' ? GREY : WHITE;
         return (
           <React.Fragment key={t}>
-            <div style={{position: 'absolute', left: RAIL_CX[i] - RAIL_W / 2, top: RAIL_Y + slideUp(N - (spec.from + i * 2), 40, 16), width: RAIL_W, height: RAIL_H, transform: `scale(${pulse})`, opacity: fadeIn(N - (spec.from + i * 2), 8)}}>
+            <div style={{position: 'absolute', left: cx - RAIL_W / 2, top: RAIL_Y + slideUp(N - (spec.from + i * 2), 40, 16), width: RAIL_W, height: RAIL_H, transform: `scale(${pulse})`, opacity: fadeIn(N - (spec.from + i * 2), 8)}}>
               <Pill x={0} y={0} w={RAIL_W} h={RAIL_H} fill={fill} stroke={stroke} sw={2} text={t} fontSize={24} weight={700} color={color} letterSpacing={1} textDy={-1.5} glow={state === 'active' ? GLOW_PURPLE_S : undefined} />
             </div>
             {i < spec.steps.length - 1 ? (
-              <ArrowH x={RAIL_CX[i] + RAIL_W / 2 + 6} y={RAIL_Y + RAIL_H / 2 - 9} w={38} h={18} p={clampFrames(N - (spec.from + 4 + i * 2), 10)} color={i < active ? WHITE : GREY} shaft={2} />
+              <ArrowH x={cx + RAIL_W / 2 + 6} y={RAIL_Y + RAIL_H / 2 - 9} w={38} h={18} p={clampFrames(N - (spec.from + 4 + i * 2), 10)} color={i < active ? WHITE : GREY} shaft={2} />
             ) : null}
           </React.Fragment>
         );
@@ -171,7 +180,7 @@ export const Rail: React.FC<{spec: RailSpec}> = ({spec}) => {
 // 压黑层挂在内容之上（Main 里 SHOTS_OVERLAY_TOP 排在所有内容组之后、进度条之下），从末句结束前 endingFade 帧起压黑，末镜头内容在被完全盖住后才结束；
 // 最后 30 帧再用 aboveBar 层把进度条也压黑 → 末段纯黑。
 const LAST_TO = SENTENCES[SENTENCES.length - 1]?.to ?? TOTAL_FRAMES - 60;
-export const ENDING_RANGE: [number, number] = [LAST_TO - VIDEO.endingFade, TOTAL_FRAMES];
+export const ENDING_RANGE: [number, number] = [LAST_TO, TOTAL_FRAMES]; // 第六片教训：从末句结束帧起压黑，不再提前 endingFade（提前会吃掉末镜头最后一个动作的停留）；末镜头 to 要延到 LAST_TO + endingFade 之后
 export const Ending: React.FC = () => {
   const N = useCurrentFrame() + ENDING_RANGE[0];
   const n = N - ENDING_RANGE[0];
@@ -179,7 +188,7 @@ export const Ending: React.FC = () => {
   return <div style={{position: 'absolute', inset: 0, background: '#000', opacity: op}} />;
 };
 /** 片尾署名（压黑之后、进度条压黑之前）：完整书名 / 作者 / 出版社，停 ≈3 s，让片头 tagline 读不完的信息在这里补齐（QC v1 C1 #1） */
-export const END_CREDIT_RANGE: [number, number] = [LAST_TO + 1, TOTAL_FRAMES - 26];  // 9110–9182：末句字幕 9109 结束、内容已全黑后再出署名卡（满态 ≈56 帧）；之后 26 帧纯黑
+export const END_CREDIT_RANGE: [number, number] = [LAST_TO + VIDEO.endingFade + 1, TOTAL_FRAMES - 12]; // 压黑完成后再出署名卡，延到 TOTAL−12（TAIL 90 帧时满态 ≈64 帧 ≈2 s，末 12 帧纯黑）
 export const EndCredit: React.FC = () => {
   const N = useCurrentFrame() + END_CREDIT_RANGE[0];
   const n = N - END_CREDIT_RANGE[0];
@@ -205,7 +214,7 @@ export const EndCredit: React.FC = () => {
   );
 };
 // QC v1 C4 #2：进度条不能在画面全黑后孤悬 2 s → 进度条随 endingFade 一起压黑（aboveBar 层），署名卡在其上（见 index.ts 层序）
-export const ENDING_TOP_RANGE: [number, number] = [LAST_TO - VIDEO.endingFade, TOTAL_FRAMES];
+export const ENDING_TOP_RANGE: [number, number] = [LAST_TO, TOTAL_FRAMES];
 export const EndingTop: React.FC = () => {
   const N = useCurrentFrame() + ENDING_TOP_RANGE[0];
   const op = fadeIn(N - ENDING_TOP_RANGE[0], VIDEO.endingFade);
