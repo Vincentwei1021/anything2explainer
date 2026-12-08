@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Isolated shell runtime checks; no npm install, TTS, or real render is run.
+"""Isolated script runtime checks; no npm install, TTS, or real render is run.
 
 Run with a working Python 3: python scripts/test_portable_scripts.py
 Remotion/npm/ffmpeg are stubbed. GBK is simulated for implicit Python text reads,
 so the UTF-8 regressions can be tested on macOS/Linux without a Windows host.
 """
+import json
 import os
 from pathlib import Path
 import shutil
@@ -59,7 +60,9 @@ elif args[:2] == ['remotion', 'bundle']:
     pathlib.Path(args[args.index('--out-dir') + 1]).mkdir(exist_ok=True)
 elif args[:2] == ['remotion', 'render']:
     out = pathlib.Path(args[4])
-    if '--sequence' in args:
+    if any(arg.startswith('--every-nth-frame=') for arg in args):
+        pass  # motion_check only needs the invocation checked; return no images.
+    elif '--sequence' in args:
         out.mkdir(exist_ok=True)
         for frame in range(30):
             (out / ('f_%04d.jpeg' % frame)).write_bytes(b'fixture')
@@ -129,6 +132,42 @@ else:
         self.python_candidate("python3", broken=False)
         self.run_script("preview.sh", 2)
         self.assertTrue((self.root / "renders/demo_preview_0-2s.mp4").exists())
+
+    def test_render_entry_points_use_auto_concurrency_unless_overridden(self):
+        shot_group = self.root / "src/shots/G1"
+        shot_group.mkdir(parents=True)
+        (shot_group / "index.ts").write_text("{id: 'SC01', from: 1, to: 12}", encoding="utf-8")
+        motion = SCRIPTS / "motion_check.py"
+        # The mocked renderer returns no frames for QC, so NumPy and Pillow are not needed.
+        motion_wrapper = """
+import runpy, sys, types
+sys.modules['numpy'] = types.ModuleType('numpy')
+pil = types.ModuleType('PIL')
+pil.Image = None
+sys.modules['PIL'] = pil
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        commands = {
+            "render.sh": (str(self.root / "scripts/render.sh"),),
+            "preview.sh": (str(self.root / "scripts/preview.sh"), "1"),
+            motion.name: (sys.executable, "-c", motion_wrapper, str(motion), "G1", "--root", str(self.root)),
+        }
+        for concurrency in (None, "", "2"):
+            if concurrency is None:
+                self.env.pop("CONC", None)
+            else:
+                self.env["CONC"] = concurrency
+            for name, command in commands.items():
+                with self.subTest(entry_point=name, concurrency=concurrency):
+                    self.log.write_text("", encoding="utf-8")
+                    result = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+                    renders = [args for args in calls if args[:2] == ["remotion", "render"]]
+                    self.assertEqual(len(renders), 1)
+                    flags = [arg for arg in renders[0] if arg.startswith("--concurrency")]
+                    self.assertEqual(flags, [f"--concurrency={concurrency}"] if concurrency else [])
 
     def test_missing_working_python_fails_before_rendering(self):
         self.python_candidate("python", broken=True)

@@ -79,7 +79,14 @@ else:
     bundle = f'{ROOT}/build_dev_mc_{os.getpid()}'
     subprocess.run(['npx', 'remotion', 'bundle', 'src/index.ts', '--out-dir', bundle, '--log=error'], cwd=ROOT, check=True)
     out = tempfile.mkdtemp(prefix='motion_check_'); tmpdirs += [out, bundle]
-    subprocess.run(['npx', 'remotion', 'render', bundle, comp, out, '--sequence', '--image-format=jpeg', '--jpeg-quality=80', '--scale=0.5', f'--every-nth-frame={STEP}', f'--frames={a-1}-{b-1}', '--concurrency=4', '--log=error'], cwd=ROOT, check=True)
+    render_args = ['npx', 'remotion', 'render', bundle, comp, out, '--sequence', '--image-format=jpeg',
+                   '--jpeg-quality=80', '--scale=0.5', f'--every-nth-frame={STEP}', f'--frames={a-1}-{b-1}',
+                   '--log=error']
+    # Let Remotion choose a default based on available CPUs; CONC overrides it.
+    concurrency = os.environ.get('CONC')
+    if concurrency:
+        render_args.append(f'--concurrency={concurrency}')
+    subprocess.run(render_args, cwd=ROOT, check=True)
     files = sorted(glob.glob(f'{out}/*.jpeg') + glob.glob(f'{out}/*.jpg'))
     frames = [(a + i * STEP, f) for i, f in enumerate(files)]
     shots = [s for s in shots if s[0] in ids]
