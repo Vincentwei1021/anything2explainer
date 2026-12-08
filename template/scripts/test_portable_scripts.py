@@ -5,6 +5,7 @@ Run with a working Python 3: python scripts/test_portable_scripts.py
 Remotion/npm/ffmpeg are stubbed. GBK is simulated for implicit Python text reads,
 so the UTF-8 regressions can be tested on macOS/Linux without a Windows host.
 """
+from html.parser import HTMLParser
 import io
 import json
 import os
@@ -221,11 +222,50 @@ class SheetFrameNameTests(unittest.TestCase):
                     runpy.run_path(str(root / "scripts/sheet.py"), run_name="__main__")
             finally:
                 sys.argv = argv
-            html = out.read_text()
+            html = out.read_text(encoding="utf-8")
             self.assertEqual(html.count("<img "), 2)
             self.assertIn("frame_0001.jpg", html)
             self.assertIn("frame_0031.jpg", html)
             self.assertIn("f31 (1.0s)", html)
+
+    def test_sheet_sorts_and_validates_frames_and_escapes_image_paths(self):
+        class ImagePaths(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.images = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "img":
+                    self.images.append(dict(attrs))
+
+        with tempfile.TemporaryDirectory(prefix="a2e-sheet-paths-") as tmp:
+            root = Path(tmp)
+            frames_dir = "frames & [review] #100%"
+            encoded = "frames%20%26%20%5Breview%5D%20%23100%25"
+            if os.name != "nt":
+                frames_dir += ' "test"'
+                encoded += "%20%22test%22"
+            frames = root / frames_dir
+            frames.mkdir()
+            (frames / "frame_0004.jpg").mkdir()  # Not a regular image file.
+            render = root / "renders"
+            render.mkdir()
+            names = ("f_01.jpg", "frame_0002.jpg", "f_10.jpg")
+            for name in names + ("frame_bad.jpg", "f_3-copy.jpg", "frame_４.jpg"):
+                (frames / name).write_bytes(b"fixture")
+            out = render / "sheet.html"
+            result = subprocess.run(
+                [sys.executable, str(SCRIPTS / "sheet.py"), str(frames), str(out), "1"],
+                text=True, capture_output=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            page = out.read_text(encoding="utf-8")
+            parsed = ImagePaths()
+            parsed.feed(page)
+            self.assertEqual(parsed.images, [
+                {"loading": "lazy", "src": f"../{encoded}/{name}"} for name in names
+            ])
+            self.assertIn("共 3 帧", page)
 
 
 if __name__ == "__main__":
