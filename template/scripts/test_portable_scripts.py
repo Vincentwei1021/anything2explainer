@@ -5,7 +5,10 @@ Run with a working Python 3: python scripts/test_portable_scripts.py
 Remotion/npm/ffmpeg are stubbed. GBK is simulated for implicit Python text reads,
 so the UTF-8 regressions can be tested on macOS/Linux without a Windows host.
 """
+import io
 import os
+import runpy
+from unittest import mock
 from pathlib import Path
 import shutil
 import subprocess
@@ -160,6 +163,30 @@ else:
         for name in excluded:
             self.assertTrue((destination / name / "keep.txt").exists(), name)
         self.assertIn("slug: 'new-slug'", (destination / "src/config.ts").read_text(encoding="utf-8"))
+
+
+class SheetFrameNameTests(unittest.TestCase):
+    def test_sheet_uses_frame_numbers_for_frame_prefixed_files(self):
+        with tempfile.TemporaryDirectory(prefix="a2e-sheet-names-") as tmp:
+            root = Path(tmp)
+            for name in ("scripts", "script", "fin_frames", "renders"):
+                (root / name).mkdir()
+            shutil.copy2(SCRIPTS / "sheet.py", root / "scripts/sheet.py")
+            for n in (1, 31):
+                (root / "fin_frames" / ("frame_%04d.jpg" % n)).write_bytes(b"fixture")
+            out = root / "renders/sheet.html"
+            argv = sys.argv
+            sys.argv = [str(root / "scripts/sheet.py"), str(root / "fin_frames"), str(out), "1"]
+            try:
+                with mock.patch("sys.stdout", io.StringIO()):
+                    runpy.run_path(str(root / "scripts/sheet.py"), run_name="__main__")
+            finally:
+                sys.argv = argv
+            html = out.read_text()
+            self.assertEqual(html.count("<img "), 2)
+            self.assertIn("frame_0001.jpg", html)
+            self.assertIn("frame_0031.jpg", html)
+            self.assertIn("f31 (1.0s)", html)
 
 
 if __name__ == "__main__":
