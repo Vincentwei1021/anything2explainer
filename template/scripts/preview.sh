@@ -25,7 +25,10 @@ A=$((FROM * 30)); B=$((A + SEC * 30 - 1))
 mkdir -p renders
 OUTF="renders/${SLUG}_preview_${FROM}-$((FROM + SEC))s.mp4"
 [ "${SKIP_BUNDLE:-0}" = 1 ] && [ -d build_prev ] || { rm -rf build_prev && npx remotion bundle src/index.ts --out-dir build_prev --log=error; }
-npx remotion render build_prev Video "$OUTF" --codec=h264 --crf=18 --frames=$A-$B --concurrency=${CONC:-6} --timeout=${RTIMEOUT:-300000} --log=error
+# Let Remotion choose a default based on available CPUs; CONC overrides it.
+CONC_ARGS=()
+if [ -n "${CONC:-}" ]; then CONC_ARGS+=("--concurrency=$CONC"); fi
+npx remotion render build_prev Video "$OUTF" --codec=h264 --crf=18 --frames=$A-$B "${CONC_ARGS[@]}" --timeout=${RTIMEOUT:-300000} --log=error
 [ -s "$OUTF" ] || { echo "PREVIEW FAILED"; exit 1; }
 [ "${KEEP_BUNDLE:-0}" = 1 ] || rm -rf build_prev
 echo "$OUTF"
