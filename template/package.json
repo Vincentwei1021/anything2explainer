@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test:chapter-labels": "node --test scripts/test_chapter_labels.mjs",
     "studio": "remotion studio src/index.ts"
   },
   "dependencies": {

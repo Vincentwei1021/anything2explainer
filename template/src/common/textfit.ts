@@ -52,3 +52,15 @@ export const fitSize = (s: string, maxW: number, size: number, minSize = size * 
   if (em * size + extra <= maxW) return size;
   return Math.max(minSize, Math.round(((maxW - extra) / Math.max(1e-6, em)) * 10) / 10);
 };
+
+/** 进度条保留 30px 间距；先试全名，再试手写短标签。17px 仍放不下就不显示文字。 */
+export const fitChapterLabel = (title: string, shortTitle: string | undefined, chapterWidth: number, size = 24) => {
+  const maxW = chapterWidth - 30;
+  if (maxW <= 0) return null;
+  for (const text of [title.trim(), shortTitle?.trim()]) {
+    if (!text) continue;
+    const fontSize = Math.floor(Math.min(size, maxW / textEm(text)) * 10) / 10;
+    if (fontSize >= 17) return {text, fontSize};
+  }
+  return null;
+};
