@@ -11,6 +11,7 @@ import argparse, os, re, sys
 import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
+sys.stdout.reconfigure(encoding='utf-8')   # Windows 上输出接管道时（agent 调用）默认是系统编码，打印中文会报错
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--frames', default='fin_frames')

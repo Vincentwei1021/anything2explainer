@@ -13,6 +13,7 @@
 import sys, os, re, glob, subprocess, tempfile, shutil
 import numpy as np
 from PIL import Image
+sys.stdout.reconfigure(encoding='utf-8')   # Windows 上输出接管道时（agent 调用）默认是系统编码，打印中文会报错
 
 THR = 0.35            # 静止帧阈值（320×180 内容区灰度平均变化）
 HOLD_THR = 1.5        # 「大面积变化」阈值（同口径；落位后的动词动作 0.4–1.2，入场 / 运镜 2.5+）

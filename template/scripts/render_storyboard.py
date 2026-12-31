@@ -2,8 +2,9 @@
 """把 script/storyboard_src.md 中的时间令牌替换成 script/timeline.json 里的帧号，输出 项目根/分镜表.md。
 令牌：{S12.from} {S12.to} {S12.c3}（第 3 个字幕块起始帧）{C2}（第 2 章起始帧）{TOTAL}；均可带 ±整数：{S12.from-8}"""
 import json, re, sys, os
+sys.stdout.reconfigure(encoding='utf-8')   # Windows 上输出接管道时（agent 调用）默认是系统编码，打印中文会报错
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 项目根
-tl = json.load(open(f'{here}/script/timeline.json'))
+tl = json.load(open(f'{here}/script/timeline.json', encoding='utf-8'))
 S = {s['id']: s for s in tl['sentences']}
 C = {c['n']: c['from'] for c in tl['chapters']}
 def sub(m):
