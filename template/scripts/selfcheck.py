@@ -6,6 +6,7 @@
   3) 画面字面量：抽取各 SC 文件里会上画面的字符串，剔除 CSS / 标识符噪声，列出不在事实清单里的词供人工核对。
 用法：python3 scripts/selfcheck.py [--root <项目根>] [G1 G2 …]（不传组则查全部已建组）"""
 import re, os, sys, glob
+sys.stdout.reconfigure(encoding='utf-8')   # Windows 上输出接管道时（agent 调用）默认是系统编码，打印中文会报错
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if '--root' in sys.argv:
     i = sys.argv.index('--root'); ROOT = os.path.abspath(sys.argv[i + 1]); del sys.argv[i:i + 2]
@@ -44,7 +45,7 @@ for sid, (a, b) in sorted(sb_shots.items()):
         if (ba, bb) != (a, b):
             print(f'  ✗ {sid} ({g}) 区间 {ba}–{bb} ≠ 分镜表 {a}–{b}'); problems += 1
 import json
-_tl = json.load(open(f'{ROOT}/script/timeline.json'))
+_tl = json.load(open(f'{ROOT}/script/timeline.json', encoding='utf-8'))
 _chapter_starts = {c['from'] for c in _tl['chapters']}
 ids = sorted(built, key=lambda k: built[k][0])
 for p, q in zip(ids, ids[1:]):

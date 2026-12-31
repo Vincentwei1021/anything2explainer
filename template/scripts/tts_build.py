@@ -32,6 +32,8 @@ TTS 引擎（`TTS_ENGINE`，默认 `auto` = 按解说词语言选；**跑之前�
 import asyncio, hashlib, json, os, re, subprocess, sys
 import numpy as np
 
+sys.stdout.reconfigure(encoding='utf-8')   # Windows 上输出接管道时（agent 调用）默认是系统编码，打印中文会报错
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REM = ROOT
 _cfg = open(f'{ROOT}/src/config.ts', encoding='utf-8').read()
@@ -195,7 +197,10 @@ async def synth_edge(text):
     import edge_tts
     mp3 = cache_path(text, '.mp3'); js = cache_path(text, '.json')
     if os.path.exists(mp3) and os.path.exists(js):
-        return mp3, json.load(open(js))
+        try:
+            return mp3, json.load(open(js, encoding='utf-8'))
+        except ValueError:               # 旧版在 Windows 上按系统编码写的缓存：读不了就重新合成
+            pass
     for attempt in range(1, EDGE_TRIES + 1):
         audio = bytearray(); words = []
         try:
@@ -217,7 +222,7 @@ async def synth_edge(text):
         print(f'  ⚠ edge-tts 第 {attempt} 次失败（{why}），{1.5 * attempt:.1f}s 后重试：{text[:16]}…')
         await asyncio.sleep(1.5 * attempt)
     open(mp3, 'wb').write(audio)
-    json.dump(words, open(js, 'w'), ensure_ascii=False)
+    json.dump(words, open(js, 'w', encoding='utf-8'), ensure_ascii=False)
     return mp3, words
 
 
@@ -466,8 +471,8 @@ async def main(narr):
           'speech_sec': round(speech_sec, 2)}
     unit, cnt = ('字', total_chars) if lang == 'zh' else ('词', total_words)
     os.makedirs(f'{ROOT}/script', exist_ok=True)
-    json.dump(tl, open(f'{ROOT}/script/timeline.json', 'w'), ensure_ascii=False, indent=1)
-    with open(f'{ROOT}/script/timeline.md', 'w') as f:
+    json.dump(tl, open(f'{ROOT}/script/timeline.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    with open(f'{ROOT}/script/timeline.md', 'w', encoding='utf-8') as f:
         f.write(f"# 时间轴（{ENGINE} · {tl['voice']} {tl['rate']}，共 {total} 帧 = {total/FPS:.1f}s，{cnt} {unit}，语速 {cnt/max(1e-6,speech_sec):.2f} {unit}/s）\n\n")
         f.write('| 句 | 章 | 帧 from–to | 时长 | 末块 | 段末 | 文本（| 为字幕切分） |\n|---|---|---|---|---|---|---|\n')
         ci = {c['from']: c for c in chapters}
@@ -495,13 +500,13 @@ async def main(narr):
     # （手工拼引号会被解说词里的 \ ' ` ${} 破坏语法，甚至把文本写成代码）
     def lit(s):
         return json.dumps(s, ensure_ascii=False)
-    with open(f'{REM}/src/common/subs.ts', 'w') as f:
+    with open(f'{REM}/src/common/subs.ts', 'w', encoding='utf-8') as f:
         f.write('// 自动生成：scripts/tts_build.py（词边界 / 逐块合成 → 字幕块）。手改请改 script/narration.txt 后重跑。\n')
         f.write("export type SubEntry = {from: number; to: number; text: string};\nexport const SUBS: SubEntry[] = [\n")
         for sb in all_subs:
             f.write(f"  {{from: {sb['from']}, to: {sb['to']}, text: {lit(sb['text'])}}},\n")
         f.write('];\n')
-    with open(f'{REM}/src/common/timeline.ts', 'w') as f:
+    with open(f'{REM}/src/common/timeline.ts', 'w', encoding='utf-8') as f:
         f.write('// 自动生成：scripts/tts_build.py。帧号 1 起含端点。\n')
         f.write(f'export const TOTAL_FRAMES = {total};\n')
         f.write('export const CHAPTER_STARTS: Array<{n: number; title: string; from: number}> = [\n')
